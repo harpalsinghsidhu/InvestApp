@@ -21,7 +21,7 @@ Window.softinput_mode = "below_target"
 
 START = 100000
 ASSETS = {
-    "Bitcoin": "BTS-INR", "Ethereum": "ETH-INR",
+    "Bitcoin": "BTC-INR", "Ethereum": "ETH-INR",
     "Nifty 50": "NIFTYBEES.NS", "Gold": "GOLDBEES.NS", "Silver": "SILVERBEES.NS",
     "Bank Nifty": "BANKBEES.NS", "Nifty Next 50": "JUNIORBEES.NS",
     "Sensex": "^BSESN",
@@ -223,7 +223,7 @@ class InvestApp(App):
         val = sum(u * self.prices.get(n, 0) for n, u in self.hold.items())
         profit = self.cash + val - START
         self.head.text = "Cash Rs %s     Invested Rs %s\nProfit Rs %s (%+.1f%%)" % (
-            fmt(self.cash), fmt(val), fmt(profit) / START * 100)
+            fmt(self.cash), fmt(val), fmt(profit), profit / START * 100)
         self.pf.text = "\n".join(
             "%s: Rs %s" % (n, fmt(u * self.prices.get(n, 0))) for n, u in self.hold.items()
         ) or "No holdings yet"
@@ -231,13 +231,14 @@ class InvestApp(App):
     def save(self, *_):
         try:
             with open(self.path, "w") as f:
-                json.dump({"cash": self.cash, "hold": self.hold, "prices": self.prices}, f)
+                json.dump({"cash": self.cash, "hold": dict(self.hold), 
+                           "prices": dict(self.prices)}, f)
         except OSError:
             pass 
             
     def load(self):
         try:
-            with openn(self.path) as f:
+            with open(self.path) as f:
                 d = json.load(f)
             self.cash = d.get("cash", START)
             self.hold = d.get("hold", {})
