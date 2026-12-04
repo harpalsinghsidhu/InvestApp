@@ -1,158 +1,247 @@
 import json
 import os
-import random 
-import time 
+import threading
+from urllib.parse import quote 
 
+import requests
 from kivy.app import App
-from kivy.clock import Clock 
+from kivy.clock import Clock
 from kivy.core.window import Window 
-from kivy.graphics import Color, Line, Rectangle
+from kivy.graphics import Color, Line 
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.button import Button 
+from kivy.uix.button import Button
 from kivy.uix.label import Label 
-from kivy.uix.widget import Widget 
+from kivy.uix.spinner import Spinner
+from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
 
 Window.clearcolor = (0, 0, 0, 1)
+Window.softinput_mode = "below_target"
+
+START = 100000
+ASSETS = {
+    "Bitcoin": "BTS-INR", "Ethereum": "ETH-INR",
+    "Nifty 50": "NIFTYBEES.NS", "Gold": "GOLDBEES.NS", "Silver": "SILVERBEES.NS",
+    "Bank Nifty": "BANKBEES.NS", "Nifty Next 50": "JUNIORBEES.NS",
+    "Sensex": "^BSESN",
+}
+WATCH = {"Sensex"}  # an index, not a fund: you can only watch it
+URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
+GREY = (0.09, 0.09, 0.09, 1)
 
 
-class Tower(Widget):
-    """layers: list of [bool, bool, bool], bottom first. True = block present."""
+def fmt(x):
+    return "{:,.0f}".format(x)
     
+    
+def get(sym, rng):
+    r = requests.get(URL + quote(sym), params={"range": rng, "interval": "1d"},
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+    close = r.json()["chart"]["result"][0]["indicators"]["quote"][0]["close"]
+    return [c for c in close if c is not None]
+    
+    
+def series(sym, rng):
+    """Daily closes, oldest first. Crypto falls back to USD price x dollar-rupee rate."""
+    try:
+        return get(sym, rng)
+    except Exception:
+        if not sym.endswith("-INR"):
+            raise 
+        rate = get("INR=X", "5d")[-1]
+        return [p * rate for p in get(sym[:-3] + "USD", rng)]
+        
+        
+class Chart(Widget):
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.layers = []
-        self.ghosts = []       # removed blocks falling: [x, y, alpha]
-        self.glow = None       # newly placed block: [layer, slot, strength]
-        self.collapsed = False 
-        Clock.schedule_interval(self.draw, 1 / 30)
+        self.data = []
+        self.bind(size=self.redraw, pos=self.redraw)
         
-    def count(self):
-        return sum(sum(layer) for layer in self.layers)
+    def show(self, data):
+        self.data = data 
+        self.redraw()
         
-    def geometry(self):
-        tw = min(self.width * 0.7, dp(300))
-        bw = tw / 3
-        bh = min(bw * 0.6, self.height * 0.95 / max(len(self.layers), 1))
-        return self.center_x - tw / 2, self.y + dp(8), bw, bh
-        
-    def add(self):
-        self.collapsed = False
-        if self.layers and not all(self.layers[-1]):
-            i = len(self.layers) - 1
-            s = self.layers[i].index(False)
-        else:
-            self.layers.append([False] * 3)
-            i, s = len(self.layers) - 1, 0
-        self.layers[i][s] = True
-        self.glow = [i, s, 1.0]
-        
-    def remove(self):
-        if not self.count():
-            return False
-        # pull from the middle of the tower when possible, so a gap shows
-        low = [i for i in range(len(self.layers) - 1) if any(self.layers[i])]
-        i = random.choice(low) if low else len(self.layers) - 1
-        slots = [s for s in range(3) if self.layers[i][s]]
-        s = 1 if 1 in slots else random.choice(slots)
-        self.layers[i][s] = False
-        x, y, bw, bh = self.geometry()
-        self.ghosts.append([x + s * bw, y + i * bh, 1.0])
-        self.layers = [l for l in self.layers if any(l)]  # tower settles
-        if not self.count():
-            self.collapsed = True
-        return True
-        
-    def draw(self, dt):
-        x0, y0, bw, bh = self.geometry()
-        if self.glow:
-            self.glow[2] -= dt * 1.2
-            if self.glow[2] <= 0:
-                self.glow = None
-        for g in self.ghosts:
-            g[1] -= dp(220) * dt
-            g[2] -= dt * 1.5
-        self.ghosts = [g for g in self.ghosts if g[2] > 0]
+    def redraw(self, *_):
         self.canvas.clear()
+        d = self.data 
+        if len(d) < 2:
+            return 
+        lo, hi = min(d), max(d)
+        span = (hi - lo) or 1
+        pts = []
+        for i, v in enumerate(d):
+            pts += [self.x + self.width * i / (len(d) - 1),
+                    self.y + dp(4) + (self.height - dp(8)) * (v - lo) / span]
         with self.canvas:
-            for i, layer in enumerate(self.layers):
-                for s, on in enumerate(layer):
-                    if not on:
-                        continue 
-                    glow = self.glow[2] if self.glow and self.glow[:2] == [i, s] else 0
-                    x, y = x0 + s * bw + 1, y0 + i * bh + 1
-                    # odd layers a touch brighter to hint the alternating direction
-                    Color(1, 1, 1, (0.07 if i % 2 == 0 else 0.13) + 0.5 * glow)
-                    Rectangle(pos=(x, y), size=(bw - 2, bh - 2))
-                    Color(1, 1, 1, 0.55 + 0.45 * glow)
-                    Line(rectangle=(x, y, bw - 2, bh - 2), width=1)
-            for gx, gy, a in self.ghosts:
-                Color(0.85, 0, 0, a * 0.35)
-                Rectangle(pos=(gx + 1, gy + 1), size=(bw - 2, bh - 2))
-                Color(0.85, 0, 0, a)
-                Line(rectangle=(gx + 1, gy + 1, bw - 2, bh - 2), width=1.2)
-                
-                
-class HabitTowerApp(App):
-    def build(self):
-        self.path = os.path.join(self.user_data_dir, "tower.json")
-        self.best = 0
-        self.log = []
-        
-        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
-        self.head = Label(size_hint_y=None, height=dp(56), font_size=dp(22))
-        self.tower = Tower()
-        self.log_label = Label(size_hint_y=None, height=dp(80), font_size=dp(13),
-                               color=(1, 1, 1, 0.45))
-        row = BoxLayout(size_hint_y=None, height=dp(70), spacing=dp(12))
-        for text, color, fn in (("GOOD", (1, 1, 1, 1), self.good),
-                                ("BAD", (0.85, 0, 0, 1), self.bad)):
-            row.add_widget(Button(text=text, color=color, font_size=dp(22),
-                                  background_normal="", background_color=(0.09, 0.09, 0.09, 1),
-                                  on_release=fn))
-        for w in (self.head, self.tower, self.log_label, row):
-            root.add_widget(w)
+            Color(*((0.3, 1, 0.5, 1) if d[-1] >= d[0] else (1, 0.3, 0.3, 1)))
+            Line(points=pts, width=1.2)
             
+            
+class InvestApp(App):
+    def build(self):
+        self.path = os.path.join(self.user_data_dir, "invest.json")
+        self.cash, self.hold, self.prices = START, {}, {}
         self.load()
+        
+        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        self.head = self.lab(root, 56, 16)
+        self.spin = Spinner(text="Nifty 50", values=list(ASSETS), size_hint_y=None,
+                            height=dp(48), background_normal="", background_color=GREY)
+        self.spin.bind(text=lambda *_: self.pick())
+        root.add_widget(self.spin)
+        self.price = self.lab(root, 44, 22)
+        self.chart = Chart()
+        root.add_widget(self.chart)
+        self.amt = TextInput(hint_text="Amount in Rs", input_filter="int", input_type="number",
+                             multiline=False, size_hint_y=None, height=dp(48),
+                             background_color=GREY, foreground_color=(1, 1, 1, 1),
+                             hint_text_color=(0.5, 0.5, 0.5, 1))
+        root.add_widget(self.amt)
+        root.add_widget(self.row([("BUY", (1, 1, 1, 1), self.buy),
+                                  ("SELL", (0.85, 0, 0, 1), self.sell)]))
+        root.add_widget(self.row([("%dY ago" % y, (0.8, 0.8, 0.8, 1),
+                                   lambda *_, y=y: self.past(y)) for y in (1, 2, 5 )]))
+        self.out = self.lab(root, 64, 14)
+        self.pf = self.lab(root, 90, 13)
+        
+        self.pick()
         self.refresh()
+        threading.Thread(target=self.refresh_all, daemon=True).start()
         return root
         
-    def good(self, *_):
-        self.tower.add()
-        self.best = max(self.best, self.tower.count())
-        self.note("+ good")
+    # ---- small UI helpers
+    def lab(self, parent, h, fs):
+        w = Label(size_hint_y=None, height=dp(h), font_size=dp(fs))
+        parent.add_widget(w)
+        return w
         
-    def bad(self, *_):
-        if self.tower.remove():
-            self.note("- bad")
-            
-    def note(self, text):
-        self.log.append("%s  %s" % (time.strftime("%d %b %H:%M"), text))
-        self.log = self.log[-20:]
+    def row(self, items):
+        r = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(10))
+        for text, color, fn in items:
+            r.add_widget(Button(text=text, color=color, font_size=dp(18),
+                                background_normal="", background_color=GREY, on_release=fn))
+        return r
+        
+    # ---- prices (network work runs on a thread, UI updates via Clock)
+    def pick(self):
+        self.price.text = "loading..."
+        threading.Thread(target=self.fetch_live, args=(self.spin.text,), daemon=True).start()
+        
+    def fetch_live(self, name):
+        try:
+            data = series(ASSETS[name], "1y")
+        except Exception:
+            data = None
+        Clock.schedule_once(lambda dt: self.got(name, data))
+        
+    def got(self, name, data):
+        if data:
+            self.prices[name] = data[-1]
+            self.save()
+        if name == self.spin.text:
+            p = self.prices.get(name)
+            if data:
+                self.price.text = "%s: Rs %s" % (name, "{:,.2f}".format(p))
+            else:
+                self.price.text = ("offline - last Rs %s" % "{:,.2f}".format(p)) if p \
+                    else "no data - check internet"
+            self.chart.show(data or [])
         self.refresh()
-        self.save()
         
+    def refresh_all(self):
+        for name, sym in ASSETS.items():
+            try:
+                self.prices[name] = series(sym, "5d")[-1]
+            except Exception:
+                pass 
+        Clock.schedule_once(lambda dt: self.refresh())
+        
+    # ---- trading
+    def amount(self):
+        try:
+            return int(self.amt.text)
+        except ValueError:
+            return 0
+            
+    def buy(self, *_):
+        n, a, p = self.spin.text, self.amount(), self.prices.get(self.spin.text)
+        if n in WATCH:
+            self.out.text = "%s is watch only" % n
+        elif not p or a <= 0 or a > self.cash:
+            self.out.text = "Enter an amount within your cash"
+        else:
+            self.cash -= a
+            self.hold[n] = self.hold.get(n, 0) + a / p
+            self.done("Bought Rs %s of %s" % (fmt(a), n))
+            
+    def sell(self, *_):
+        n, a, p = self.spin.text, self.amount(), self.prices.get(self.spin.text)
+        have = self.hold.get(n, 0)
+        if not p or a <= 0 or a > have * p + 0.5:
+            self.out.text = "You don't hold that much"
+            return 
+        units = min(a / p, have)
+        self.cash += units * p
+        self.hold[n] = have - units
+        if self.hold[n] < 1e-9:
+            del self.hold[n]
+        self.done("Sold Rs %s of %s" % (fmt(units * p), n))
+        
+    def done(self, msg):
+        self.out.text = msg
+        self.amt.text = ""
+        self.save()
+        self.refresh()
+        
+    # ---- hindsight: what if I had invested N years ago?
+    def past(self, y):
+        n, a = self.spin.text, self.amount() or 10000
+        self.out.text = "loading..."
+        
+        def work():
+            d, msg = [], "no data - check internet"
+            try:
+                d = series(ASSETS[n], "%dy" % y)
+                now, pct = a * d[-1] / d[0], (d[-1] / d[0] - 1) * 100
+                msg = "Rs %s in %s, %d year(s) ago\nwould be Rs %s now (%+.1f%%)" % (
+                    fmt(a), n, y, fmt(now), pct)
+            except Exception:
+                pass 
+            Clock.schedule_once(lambda dt: self.shown(msg, d))
+            
+        threading.Thread(target=work, daemon=True).start()
+        
+    def shown(self, msg, d):
+        self.out.text = msg
+        if d:
+            self.chart.show(d)
+            
+    # ---- portfolio + saving
     def refresh(self):
-        left = "COLLAPSED" if self.tower.collapsed else "Height %d" % self.tower.count()
-        self.head.text = "%s     Best %d" % (left, self.best)
-        self.log_label.text = "\n".join(self.log[-4:])
+        val = sum(u * self.prices.get(n, 0) for n, u in self.hold.items())
+        profit = self.cash + val - START
+        self.head.text = "Cash Rs %s     Invested Rs %s\nProfit Rs %s (%+.1f%%)" % (
+            fmt(self.cash), fmt(val), fmt(profit) / START * 100)
+        self.pf.text = "\n".join(
+            "%s: Rs %s" % (n, fmt(u * self.prices.get(n, 0))) for n, u in self.hold.items()
+        ) or "No holdings yet"
         
     def save(self, *_):
         try:
             with open(self.path, "w") as f:
-                json.dump({"layers": self.tower.layers, "best": self.best,
-                           "log": self.log, "collapsed": self.tower.collapsed}, f)
+                json.dump({"cash": self.cash, "hold": self.hold, "prices": self.prices}, f)
         except OSError:
             pass 
             
     def load(self):
         try:
-            with open(self.path) as f:
+            with openn(self.path) as f:
                 d = json.load(f)
-            self.tower.layers = d.get("layers", [])
-            self.tower.collapsed = d.get("collapsed", False)
-            self.best = d.get("best", 0)
-            self.log = d.get("log", [])
+            self.cash = d.get("cash", START)
+            self.hold = d.get("hold", {})
+            self.prices = d.get("prices", {})
         except (OSError, ValueError):
             pass 
             
@@ -161,6 +250,5 @@ class HabitTowerApp(App):
         
         
 if __name__ == "__main__":
-    HabitTowerApp().run()
+    InvestApp().run()
     
-                    
